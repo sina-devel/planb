@@ -180,7 +180,9 @@ also retried after a connection drops part way, since it drops what the failed a
 
 Enable it with `--set ui.enabled=true`. Locally, run `make run-ui` and open http://localhost:8090.
 
-The UI lists storage locations, backups, schedules and restores, and refreshes every 5 seconds. From the UI you can:
+The UI lists storage locations, backups, schedules and restores, and refreshes every 5 seconds. Backups and
+restores can be filtered by name, source and time range (last hour/day/week/month or a custom range). From the UI
+you can:
 
 - start a backup with **Run now** on a schedule, or create one from a JSON spec
 - **Restore** a backup, with target, database mapping and clean options

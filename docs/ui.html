@@ -72,6 +72,10 @@
 <ul>
   <li>Lists storage locations, backups, schedules, restores and notifiers in every namespace (or one, with
     <code>ui.namespace</code>), refreshing every 5 seconds, with filters and pagination.</li>
+  <li><strong>Time range filter</strong> on the Backups and Restores lists: Any time, Last hour, Last 24 hours,
+    Last 7 days, Last 30 days, or a custom range (from and to; an empty "to" means now). It matches the time shown in
+    the list. For backups that is the completion time, or the start time, or the creation time while not started. For
+    restores it is the start time, or the creation time.</li>
   <li><strong>Backups:</strong> create one from a form or a JSON spec, delete, view the Job's logs.</li>
   <li><strong>Restore</strong> from any completed backup: target server or bucket, database mapping,
     <code>clean</code>, overwrite and prune.</li>

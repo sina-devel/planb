@@ -76,6 +76,7 @@
   .hint { font-size: 12px; color: var(--muted); }
   #user a { color: var(--accent); margin-left: 6px; }
   .banner { max-width: 1360px; width: calc(100% - 24px); margin: 20px auto 0; padding: 12px 16px; border: 1px solid var(--warn); border-radius: 8px; background: var(--panel); }
+  .filters input[type="datetime-local"] { width: auto; }
   /* Narrow screens: each row becomes a card. */
   @media (max-width: 960px) {
     main { padding: 12px; }
@@ -128,7 +129,7 @@
 <script>
 const state = {
   tab: "backups", data: null, cfg: { readOnly: false }, ns: "",
-  filter: { name: "", source: "" }, page: {}, pageSize: 20,
+  filter: { name: "", source: "", range: "", from: "", to: "" }, page: {}, pageSize: 20,
 };
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -154,6 +155,17 @@ const sub = (h) => h ? `<div class="sub">${h}</div>` : "";
 const sourceText = (spec) => spec?.postgres
   ? `postgres · ${spec.postgres.host}${spec.postgres.databases?.length ? " / " + spec.postgres.databases.join(", ") : " (all)"}`
   : spec?.bucket ? `bucket · ${spec.bucket.endpoint}/${spec.bucket.bucket}${spec.bucket.prefix ? "/" + spec.bucket.prefix : ""}` : "";
+// The time shown in the list, which is also what the time range filter matches.
+const backupTime = (b) => b.status?.completionTimestamp || b.status?.startTimestamp || b.metadata.creationTimestamp;
+const restoreTime = (r) => r.status?.startTimestamp || r.metadata.creationTimestamp;
+const ranges = [["", "Any time"], ["1h", "Last hour"], ["24h", "Last 24 hours"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["custom", "Custom range…"]];
+const rangeMs = { h: 3600e3, d: 86400e3 };
+// timeBounds returns [from, to] in ms for the selected range; null bounds are open.
+function timeBounds(f) {
+  if (f.range === "custom") return [f.from ? new Date(f.from).getTime() : null, f.to ? new Date(f.to).getTime() : null];
+  if (f.range) return [Date.now() - parseInt(f.range) * rangeMs[f.range.slice(-1)], null];
+  return [null, null];
+}
 const locationText = (l) => `${l.spec.s3.insecure ? "http" : "https"}://${l.spec.s3.endpoint}/${l.spec.s3.bucket}${l.spec.s3.prefix ? "/" + l.spec.s3.prefix : ""}`;
 
 // The permission ("resource:verb") each action needs; the server checks the same ones.
@@ -233,15 +245,15 @@ const nameCell = (o, extra = "") =>
 // Each view returns its toolbar button and rows of { name, source, html } so filtering and paging are generic.
 const views = {
   backups: {
-    title: "Backups", empty: "No backups yet.",
+    title: "Backups", empty: "No backups yet.", timeFilter: true,
     create: () => btn("New backup", "new-backup", "", "primary"),
     head: ["Name", "Source", "Status", "Size", "Time", ""],
-    rows: (d) => d.backups.map((b) => ({ obj: b, source: sourceText(b.spec), html: `
+    rows: (d) => d.backups.map((b) => ({ obj: b, source: sourceText(b.spec), time: backupTime(b), html: `
       ${nameCell(b, b.metadata.labels?.["planb.sina-devel.github.io/schedule"] ? "schedule: " + esc(b.metadata.labels["planb.sina-devel.github.io/schedule"]) : "")}
       <td data-label="Source"><div>${esc(sourceText(b.spec))}${sub("→ " + esc(b.spec.storageLocation))}</div></td>
       <td data-label="Status"><div>${phase(b.status?.phase)}${msg(b.status?.message)}</div></td>
       <td class="nw" data-label="Size"><div>${bytes(b.status?.sizeBytes)}${sub(b.status?.items != null ? b.status.items + " items" : "")}</div></td>
-      <td class="nw" data-label="Time"><div>${when(b.status?.completionTimestamp || b.status?.startTimestamp || b.metadata.creationTimestamp)}${sub(b.status?.expiration ? "expires " + when(b.status.expiration) : "")}</div></td>
+      <td class="nw" data-label="Time"><div>${when(backupTime(b))}${sub(b.status?.expiration ? "expires " + when(b.status.expiration) : "")}</div></td>
       <td class="act"><div class="actions">
         ${btn("Restore", "restore", ref(b) + (b.status?.phase !== "Completed" ? " disabled" : ""))}
         ${logsBtn(b)}
@@ -265,17 +277,17 @@ const views = {
       </div></td>` })),
   },
   restores: {
-    title: "Restores", empty: "No restores. Use “Restore” on a completed backup.",
+    title: "Restores", empty: "No restores. Use “Restore” on a completed backup.", timeFilter: true,
     head: ["Name", "Backup", "Status", "Size", "Time", ""],
     rows: (d) => d.restores.map((r) => {
       const b = d.backups.find((x) => x.metadata.namespace === r.metadata.namespace && x.metadata.name === r.spec.backupName);
       const source = b ? sourceText(b.spec) : "";
-      return { obj: r, source, html: `
+      return { obj: r, source, time: restoreTime(r), html: `
       ${nameCell(r)}
       <td data-label="Backup"><div>${esc(r.spec.backupName)}${sub(esc(source))}</div></td>
       <td data-label="Status"><div>${phase(r.status?.phase)}${msg(r.status?.message)}</div></td>
       <td class="nw" data-label="Size"><div>${bytes(r.status?.sizeBytes)}${sub(r.status?.items != null ? r.status.items + " items" : "")}</div></td>
-      <td class="nw" data-label="Time"><div>${when(r.status?.startTimestamp || r.metadata.creationTimestamp)}${sub(r.status?.completionTimestamp ? "done " + when(r.status.completionTimestamp) : "")}</div></td>
+      <td class="nw" data-label="Time"><div>${when(restoreTime(r))}${sub(r.status?.completionTimestamp ? "done " + when(r.status.completionTimestamp) : "")}</div></td>
       <td class="act"><div class="actions">
         ${logsBtn(r)}
         ${btn("Delete", "delete-restore", ref(r), "danger")}
@@ -330,7 +342,11 @@ function renderToolbar() {
   const v = views[state.tab];
   $("#toolbar").innerHTML = `<h2>${v.title}</h2>
     <div class="filters"><input type="search" id="f-name" placeholder="Filter by name" value="${esc(state.filter.name)}">
-    <input type="search" id="f-source" placeholder="Filter by ${state.tab === "locations" ? "endpoint / bucket" : "source"}" value="${esc(state.filter.source)}"></div>
+    <input type="search" id="f-source" placeholder="Filter by ${state.tab === "locations" ? "endpoint / bucket" : "source"}" value="${esc(state.filter.source)}">
+    ${v.timeFilter ? `<select id="f-range" aria-label="Time range">${ranges.map(([k, l]) => `<option value="${k}" ${k === state.filter.range ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+    ${v.timeFilter && state.filter.range === "custom" ? `
+      <input type="datetime-local" id="f-from" aria-label="From" title="From" value="${esc(state.filter.from)}">
+      <input type="datetime-local" id="f-to" aria-label="To" title="To (empty = now)" value="${esc(state.filter.to)}">` : ""}</div>
     <div class="spacer"></div>${v.create ? v.create() : ""}`;
 }
 
@@ -338,9 +354,12 @@ function renderList() {
   if (!state.data) return;
   const v = views[state.tab], all = v.rows(state.data);
   const fn = state.filter.name.toLowerCase(), fs = state.filter.source.toLowerCase();
+  const [from, to] = v.timeFilter ? timeBounds(state.filter) : [null, null];
   const rows = all.filter((r) =>
     (!fn || (r.obj.metadata.namespace + "/" + r.obj.metadata.name).toLowerCase().includes(fn)) &&
-    (!fs || r.source.toLowerCase().includes(fs)));
+    (!fs || r.source.toLowerCase().includes(fs)) &&
+    (from == null || new Date(r.time).getTime() >= from) &&
+    (to == null || new Date(r.time).getTime() <= to));
   const size = state.pageSize, pages = Math.max(1, Math.ceil(rows.length / size));
   const page = Math.min(state.page[state.tab] || 0, pages - 1);
   state.page[state.tab] = page;
@@ -716,6 +735,12 @@ document.addEventListener("input", (e) => {
   }
 });
 document.addEventListener("change", (e) => {
+  if (e.target.id === "f-range" || e.target.id === "f-from" || e.target.id === "f-to") {
+    state.filter[e.target.id.slice(2)] = e.target.value;
+    state.page[state.tab] = 0;
+    if (e.target.id === "f-range") renderToolbar();
+    renderList();
+  }
   if (e.target.id === "page-size") {
     state.pageSize = Number(e.target.value);
     state.page = {};
@@ -727,7 +752,7 @@ document.addEventListener("change", (e) => {
 function setTab() {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.tab));
   try { localStorage.setItem("planb.tab", state.tab); } catch {}
-  state.filter = { name: "", source: "" };
+  state.filter = { name: "", source: "", range: "", from: "", to: "" };
   renderToolbar();
   renderList();
   load();
