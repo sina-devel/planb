@@ -37,6 +37,7 @@
 </ul>
 <h4>Operate</h4><ul>
 <li><a href="installation.html" aria-current="page">Installation and Helm</a></li>
+<li><a href="monitoring.html">Monitoring</a></li>
 <li><a href="upgrading.html">Upgrading</a></li>
 <li><a href="troubleshooting.html">Troubleshooting</a></li>
 </ul>
@@ -86,6 +87,7 @@ helm upgrade --install planb charts/planb -n planb-system --create-namespace -f 
     <tr><td><code>manager.extraEnv</code></td><td><code>[]</code></td><td class="wrap-ok">Extra environment variables, such as a proxy.</td></tr>
     <tr><td><code>manager.resources</code></td><td>50m / 64Mi, limit 256Mi</td><td class="wrap-ok"></td></tr>
     <tr><td><code>manager.nodeSelector</code>, <code>.tolerations</code>, <code>.affinity</code></td><td>empty</td><td class="wrap-ok"></td></tr>
+    <tr><td><code>manager.metrics.*</code></td><td>Service on</td><td class="wrap-ok">Metrics Service, ServiceMonitor and PrometheusRule. See <a href="monitoring.html">Monitoring</a>.</td></tr>
     <tr><td><code>ui.*</code></td><td></td><td class="wrap-ok">See <a href="ui.html#settings">Web UI</a>.</td></tr>
     <tr><td><code>podSecurityContext</code>, <code>securityContext</code></td><td>non-root, read-only, no capabilities</td><td class="wrap-ok">For the operator and UI Pods. Jobs always use the same hardened settings.</td></tr>
   </tbody>
@@ -104,7 +106,7 @@ helm upgrade --install planb charts/planb -n planb-system --create-namespace -f 
     <tr><td><code>--job-ttl-seconds</code></td><td></td><td><code>86400</code></td></tr>
     <tr><td><code>--cluster-name</code></td><td><code>PLANB_CLUSTER_NAME</code></td><td></td></tr>
     <tr><td><code>--leader-elect</code></td><td></td><td><code>false</code></td></tr>
-    <tr><td><code>--metrics-bind-address</code></td><td></td><td><code>:8080</code></td></tr>
+    <tr><td><code>--metrics-bind-address</code></td><td></td><td class="wrap-ok"><code>:8080</code>; serves the <a href="monitoring.html"><code>planb_*</code> metrics</a></td></tr>
     <tr><td><code>--health-probe-bind-address</code></td><td></td><td><code>:8081</code></td></tr>
   </tbody>
 </table></div>
@@ -129,7 +131,7 @@ helm uninstall planb -n planb-system
 kubectl get crd -o name | grep planb.sina-devel.github.io | xargs kubectl delete</pre>
 <nav class="pager" aria-label="Previous and next page">
 <a href="ui.html"><small>Previous</small>Web UI</a>
-<a class="next" href="upgrading.html"><small>Next</small>Upgrading</a>
+<a class="next" href="monitoring.html"><small>Next</small>Monitoring</a>
 </nav>
 </article></main>
 </div>

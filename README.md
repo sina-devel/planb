@@ -197,6 +197,20 @@ Settings:
 The UI is a single embedded HTML file (`internal/ui/static/index.html`) with no build step. Its JSON API is under
 `/api/*`.
 
+## Monitoring
+
+The manager serves Prometheus metrics on `:8080/metrics`: `planb_backups` and `planb_restores` by phase,
+`planb_backup_last_success_timestamp_seconds`, `..._last_failure_...`, `..._last_size_bytes` and
+`..._last_duration_seconds` per schedule, `planb_storage_location_available`, `planb_schedule_paused` and
+`planb_notifier_ready`. They are computed from the cluster state at scrape time. The chart has a metrics Service,
+and an optional `ServiceMonitor` and `PrometheusRule` (failed backups and restores, schedules without a recent
+successful backup, unavailable storage locations):
+
+```bash
+helm upgrade planb charts/planb -n planb-system --reset-then-reuse-values \
+  --set manager.metrics.serviceMonitor.enabled=true --set manager.metrics.prometheusRule.enabled=true
+```
+
 ## Development
 
 ```bash
@@ -245,6 +259,7 @@ internal/agent/      data movers run inside Jobs (pg_dump/pg_restore, bucket cop
 internal/storage/    S3 client (minio-go)
 internal/task/       operator <-> agent contract
 internal/ui/         UI server + embedded page
+internal/metrics/    Prometheus collector
 charts/planb/        Helm chart (CRDs in crds/)
 ```
 
@@ -253,4 +268,3 @@ charts/planb/        Helm chart (CRDs in crds/)
 - Client-side encryption of backups (age/AES) and checksums in metadata
 - More databases (MySQL/MariaDB, MongoDB, Redis)
 - Point-in-time recovery for PostgreSQL (WAL archiving)
-- Prometheus metrics for backup age, size and failures

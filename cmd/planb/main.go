@@ -27,11 +27,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	planbv1 "github.com/sina-devel/planb/api/v1alpha1"
 	"github.com/sina-devel/planb/internal/agent"
 	"github.com/sina-devel/planb/internal/controller"
+	"github.com/sina-devel/planb/internal/metrics"
 	"github.com/sina-devel/planb/internal/ui"
 )
 
@@ -165,6 +167,7 @@ func runManager(args []string) error {
 			return err
 		}
 	}
+	ctrlmetrics.Registry.MustRegister(&metrics.Collector{Reader: mgr.GetClient()})
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return err
 	}

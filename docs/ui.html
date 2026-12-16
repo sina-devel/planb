@@ -37,6 +37,7 @@
 </ul>
 <h4>Operate</h4><ul>
 <li><a href="installation.html">Installation and Helm</a></li>
+<li><a href="monitoring.html">Monitoring</a></li>
 <li><a href="upgrading.html">Upgrading</a></li>
 <li><a href="troubleshooting.html">Troubleshooting</a></li>
 </ul>
@@ -48,7 +49,7 @@
 <h1>Web UI</h1>
 <p class="lead">An optional single-page UI to watch backups, run them, restore with a few clicks and read job logs.</p>
 <h2 id="enable">Enable it<a class="anchor" href="#enable" aria-label="Link to this section">#</a></h2>
-<pre>helm upgrade --install planb charts/planb -n planb-system --reuse-values \
+<pre>helm upgrade --install planb charts/planb -n planb-system --reset-then-reuse-values \
   --set ui.enabled=true \
   --set ui.auth.username=admin --set ui.auth.password='a-long-random-password'</pre>
 <p>Open it with a port-forward:</p>

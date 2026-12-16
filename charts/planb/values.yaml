@@ -24,6 +24,23 @@ manager:
   #   - { name: HTTPS_PROXY, value: "http://proxy:3128" }
   #   - { name: NO_PROXY, value: "10.0.0.0/8,.svc,.cluster.local,localhost" }
   extraEnv: []
+  # Prometheus metrics on :8080/metrics. See the docs for the list of planb_* metrics.
+  metrics:
+    # Service in front of the metrics port.
+    service:
+      enabled: true
+      port: 8080
+    # ServiceMonitor for the Prometheus Operator.
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      labels: {}
+    # PrometheusRule with alerts for failed backups, stale schedules and unavailable storage locations.
+    prometheusRule:
+      enabled: false
+      labels: {}
+      # Alert when a schedule's latest successful backup is older than this many hours.
+      maxBackupAgeHours: 26
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 256Mi }

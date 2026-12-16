@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitoring · planb</title>
+<meta name="description" content="Prometheus metrics for backups, restores, schedules and storage locations, and ready-made alerts.">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="logo" href="./">plan<span>b</span></a>
+    <nav>
+      <a href="getting-started.html" class="active">Docs</a>
+      <a class="hide-sm" href="reference.html">API</a>
+      <a href="https://github.com/sina-devel/planb">GitHub</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap docs">
+<aside class="side"><details open><summary>Documentation menu</summary>
+<h4>Start</h4><ul>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="concepts.html">Concepts</a></li>
+</ul>
+<h4>Guides</h4><ul>
+<li><a href="storage-locations.html">Storage locations</a></li>
+<li><a href="postgres.html">PostgreSQL</a></li>
+<li><a href="buckets.html">S3 buckets</a></li>
+<li><a href="schedules.html">Schedules and retention</a></li>
+<li><a href="notifications.html">Notifications</a></li>
+<li><a href="reliability.html">Retries and reliability</a></li>
+<li><a href="disaster-recovery.html">Disaster recovery</a></li>
+<li><a href="ui.html">Web UI</a></li>
+</ul>
+<h4>Operate</h4><ul>
+<li><a href="installation.html">Installation and Helm</a></li>
+<li><a href="monitoring.html" aria-current="page">Monitoring</a></li>
+<li><a href="upgrading.html">Upgrading</a></li>
+<li><a href="troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<h4>Reference</h4><ul>
+<li><a href="reference.html">API reference</a></li>
+<li><a href="development.html">Development</a></li>
+</ul></details></aside>
+<main><article>
+<h1>Monitoring</h1>
+<p class="lead">Prometheus metrics for backups, restores, schedules and storage locations, and ready-made alerts.</p>
+<h2 id="metrics">Metrics<a class="anchor" href="#metrics" aria-label="Link to this section">#</a></h2>
+<p>The operator serves metrics on <code>:8080/metrics</code> (<code>--metrics-bind-address</code>). Besides the
+  standard controller-runtime metrics, it exports the <code>planb_*</code> gauges below.</p>
+<p>They are computed from the cluster state at scrape time. So every replica reports the same values, and they
+  survive restarts.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Metric</th><th>Labels</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td><code>planb_backups</code></td><td><code>namespace</code>, <code>phase</code></td><td class="wrap-ok">Number of Backups by phase: <code>New</code>, <code>InProgress</code>, <code>Completed</code>, <code>Failed</code>, <code>Deleting</code>.</td></tr>
+    <tr><td><code>planb_restores</code></td><td><code>namespace</code>, <code>phase</code></td><td class="wrap-ok">Number of Restores by phase.</td></tr>
+    <tr><td><code>planb_backup_last_success_timestamp_seconds</code></td><td><code>namespace</code>, <code>schedule</code></td><td class="wrap-ok">Completion time of the latest completed Backup of each schedule. <code>schedule=""</code> is for manual backups.</td></tr>
+    <tr><td><code>planb_backup_last_failure_timestamp_seconds</code></td><td><code>namespace</code>, <code>schedule</code></td><td class="wrap-ok">Completion time of the latest failed Backup.</td></tr>
+    <tr><td><code>planb_backup_last_size_bytes</code></td><td><code>namespace</code>, <code>schedule</code></td><td class="wrap-ok">Size of the latest completed Backup.</td></tr>
+    <tr><td><code>planb_backup_last_items</code></td><td><code>namespace</code>, <code>schedule</code></td><td class="wrap-ok">Items (databases or objects) in the latest completed Backup.</td></tr>
+    <tr><td><code>planb_backup_last_duration_seconds</code></td><td><code>namespace</code>, <code>schedule</code></td><td class="wrap-ok">How long the latest completed Backup took.</td></tr>
+    <tr><td><code>planb_restore_last_success_timestamp_seconds</code></td><td><code>namespace</code></td><td class="wrap-ok">Completion time of the latest completed Restore.</td></tr>
+    <tr><td><code>planb_restore_last_failure_timestamp_seconds</code></td><td><code>namespace</code></td><td class="wrap-ok">Completion time of the latest failed Restore.</td></tr>
+    <tr><td><code>planb_schedule_paused</code></td><td><code>namespace</code>, <code>name</code></td><td class="wrap-ok"><code>1</code> if the schedule is paused, else <code>0</code>.</td></tr>
+    <tr><td><code>planb_schedule_last_schedule_timestamp_seconds</code></td><td><code>namespace</code>, <code>name</code></td><td class="wrap-ok">When the schedule last created a Backup.</td></tr>
+    <tr><td><code>planb_storage_location_available</code></td><td><code>namespace</code>, <code>name</code></td><td class="wrap-ok"><code>1</code> if the location passed its last validation, else <code>0</code>.</td></tr>
+    <tr><td><code>planb_notifier_ready</code></td><td><code>namespace</code>, <code>name</code></td><td class="wrap-ok"><code>1</code> when the notifier is configured correctly and its last message was delivered.</td></tr>
+    <tr><td><code>planb_metrics_scrape_error</code></td><td></td><td class="wrap-ok"><code>1</code> if the resources could not be listed. The other values may then be missing.</td></tr>
+  </tbody>
+</table></div>
+<p>A schedule that has never succeeded has no <code>last_success</code> series. The
+  <code>PlanbBackupFailed</code> alert is what catches that case.</p>
+
+<h2 id="scrape">Scrape them<a class="anchor" href="#scrape" aria-label="Link to this section">#</a></h2>
+<p>The chart creates the Service <code>planb-metrics</code> (<code>&lt;release&gt;-planb-metrics</code> in general),
+  with a port named <code>metrics</code>. With the Prometheus Operator, let the chart create a ServiceMonitor:</p>
+<pre>manager:
+  metrics:
+    service:
+      enabled: true
+      port: 8080
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+      labels: { release: kube-prometheus-stack }   # whatever your Prometheus selects on
+    prometheusRule:
+      enabled: true
+      labels: { release: kube-prometheus-stack }
+      maxBackupAgeHours: 26</pre>
+<div class="callout warn"><strong>ServiceMonitor and PrometheusRule need the Prometheus Operator CRDs</strong>
+  <p>Install them first, or the Helm install fails. Without the operator, point any Prometheus at the
+    <code>planb-metrics</code> Service.</p></div>
+<div class="table-wrap"><table>
+  <thead><tr><th>Chart value</th><th>Default</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>manager.metrics.service.enabled</code></td><td><code>true</code></td><td class="wrap-ok">Create the metrics Service.</td></tr>
+    <tr><td><code>manager.metrics.service.port</code></td><td><code>8080</code></td><td class="wrap-ok">Its port.</td></tr>
+    <tr><td><code>manager.metrics.serviceMonitor.enabled</code></td><td><code>false</code></td><td class="wrap-ok">Create a ServiceMonitor.</td></tr>
+    <tr><td><code>manager.metrics.serviceMonitor.interval</code></td><td><code>30s</code></td><td class="wrap-ok">Scrape interval.</td></tr>
+    <tr><td><code>manager.metrics.serviceMonitor.labels</code></td><td><code>{}</code></td><td class="wrap-ok">Extra labels, so your Prometheus picks it up.</td></tr>
+    <tr><td><code>manager.metrics.prometheusRule.enabled</code></td><td><code>false</code></td><td class="wrap-ok">Create a PrometheusRule with the alerts below.</td></tr>
+    <tr><td><code>manager.metrics.prometheusRule.labels</code></td><td><code>{}</code></td><td class="wrap-ok">Extra labels for the rule.</td></tr>
+    <tr><td><code>manager.metrics.prometheusRule.maxBackupAgeHours</code></td><td><code>26</code></td><td class="wrap-ok">Age after which <code>PlanbBackupTooOld</code> fires.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="alerts">Alerts<a class="anchor" href="#alerts" aria-label="Link to this section">#</a></h2>
+<p>The PrometheusRule has four alerts, all with <code>severity: warning</code>.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Alert</th><th>Fires when</th></tr></thead>
+  <tbody>
+    <tr><td><code>PlanbBackupFailed</code></td><td class="wrap-ok">The latest backup of a schedule, or the latest manual backup in a namespace, failed.</td></tr>
+    <tr><td><code>PlanbBackupTooOld</code></td><td class="wrap-ok">The latest successful backup of a schedule is older than <code>maxBackupAgeHours</code>. Only existing, unpaused schedules count.</td></tr>
+    <tr><td><code>PlanbStorageLocationUnavailable</code></td><td class="wrap-ok">A storage location has been unavailable for 15 minutes.</td></tr>
+    <tr><td><code>PlanbRestoreFailed</code></td><td class="wrap-ok">The latest restore in a namespace failed.</td></tr>
+  </tbody>
+</table></div>
+<p>The expressions, with the default <code>maxBackupAgeHours</code>:</p>
+<pre># PlanbBackupFailed (PlanbRestoreFailed is the same for planb_restore_*)
+planb_backup_last_failure_timestamp_seconds
+  &gt; (planb_backup_last_success_timestamp_seconds or planb_backup_last_failure_timestamp_seconds * 0)
+
+# PlanbBackupTooOld
+time() - max by (namespace, schedule) (planb_backup_last_success_timestamp_seconds{schedule!=""}) &gt; 26 * 3600
+  and on (namespace, schedule) label_replace(planb_schedule_paused == 0, "schedule", "$1", "name", "(.*)")
+
+# PlanbStorageLocationUnavailable (for: 15m)
+planb_storage_location_available == 0</pre>
+
+<h2 id="queries">Useful queries<a class="anchor" href="#queries" aria-label="Link to this section">#</a></h2>
+<p>With <code>manager.replicas</code> above 1, every replica exports the same values. Aggregate with
+  <code>max by (...)</code> in your own queries so they are not counted twice.</p>
+<pre># Hours since the last successful backup, per schedule
+(time() - max by (namespace, schedule) (planb_backup_last_success_timestamp_seconds{schedule!=""})) / 3600
+
+# Total size of the latest backups, per namespace
+sum by (namespace) (max by (namespace, schedule) (planb_backup_last_size_bytes))
+
+# Failed Backups right now
+sum by (namespace) (max by (namespace, phase) (planb_backups{phase="Failed"}))
+
+# Notifiers that are not working
+max by (namespace, name) (planb_notifier_ready) == 0</pre>
+<nav class="pager" aria-label="Previous and next page">
+<a href="installation.html"><small>Previous</small>Installation and Helm</a>
+<a class="next" href="upgrading.html"><small>Next</small>Upgrading</a>
+</nav>
+</article></main>
+</div>
+<footer>
+  <div class="wrap">
+    <span>planb: backup and restore for Kubernetes data services</span>
+    <a href="https://github.com/sina-devel/planb/edit/main/docs/monitoring.html">Edit this page on GitHub</a>
+  </div>
+</footer>
+<script>
+  // On narrow screens the menu starts collapsed.
+  if (window.matchMedia("(max-width: 860px)").matches) document.querySelector("aside.side details").removeAttribute("open");
+</script>
+</body>
+</html>

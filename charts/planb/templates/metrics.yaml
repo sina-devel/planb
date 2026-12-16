@@ -1,0 +1,73 @@
+{{- $m := .Values.manager.metrics }}
+{{- if $m.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "planb.fullname" . }}-metrics
+  labels: {{- include "planb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: manager
+  ports:
+    - { name: metrics, port: {{ $m.service.port }}, targetPort: metrics }
+{{- end }}
+{{- if $m.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "planb.fullname" . }}
+  labels: {{- include "planb.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: manager
+  endpoints:
+    - port: metrics
+      interval: {{ $m.serviceMonitor.interval }}
+{{- end }}
+{{- if $m.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "planb.fullname" . }}
+  labels: {{- include "planb.labels" . | nindent 4 }}
+    {{- with $m.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: planb
+      rules:
+        - alert: PlanbBackupFailed
+          expr: planb_backup_last_failure_timestamp_seconds > (planb_backup_last_success_timestamp_seconds or planb_backup_last_failure_timestamp_seconds * 0)
+          labels: { severity: warning }
+          annotations:
+            summary: 'The latest backup of {{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.schedule {{ "}}" }} failed'
+        - alert: PlanbBackupTooOld
+          expr: |
+            time() - max by (namespace, schedule) (planb_backup_last_success_timestamp_seconds{schedule!=""})
+              > {{ mul (int $m.prometheusRule.maxBackupAgeHours) 3600 }}
+            and on (namespace, schedule) label_replace(planb_schedule_paused == 0, "schedule", "$1", "name", "(.*)")
+          labels: { severity: warning }
+          annotations:
+            summary: 'Schedule {{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.schedule {{ "}}" }} has no successful backup in {{ $m.prometheusRule.maxBackupAgeHours }}h'
+        - alert: PlanbStorageLocationUnavailable
+          expr: planb_storage_location_available == 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: 'Storage location {{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.name {{ "}}" }} is unavailable'
+        - alert: PlanbRestoreFailed
+          expr: planb_restore_last_failure_timestamp_seconds > (planb_restore_last_success_timestamp_seconds or planb_restore_last_failure_timestamp_seconds * 0)
+          labels: { severity: warning }
+          annotations:
+            summary: 'The latest restore in {{ "{{" }} $labels.namespace {{ "}}" }} failed'
+{{- end }}

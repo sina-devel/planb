@@ -4,7 +4,7 @@
 # It creates a throwaway namespace with PostgreSQL, a second empty PostgreSQL, an S3 endpoint (rclone serve s3)
 # and a webhook receiver, then exercises every feature: storage locations, PostgreSQL and bucket backups and
 # restores, prune, retries through an S3 outage, schedules with keepLast, TTL, deletion with and without
-# retain-data, sync from storage, read-only locations, notifiers and the UI API. The namespace is deleted at
+# retain-data, sync from storage, read-only locations, notifiers, metrics and the UI API. The namespace is deleted at
 # the end unless KEEP=1.
 #
 #   KUBE_CONTEXT=k3s IMAGE_PREFIX=localhost:5000/ hack/e2e-k8s.sh
@@ -453,6 +453,19 @@ done
 hooks | grep '"name":"pg-missing-db"' | grep -q RestoreFailed || fail "no RestoreFailed for pg-missing-db"
 [ -n "$(k get "restore.$G" pg-mapped -n "$NS" -o jsonpath="{.metadata.annotations.planb\.sina-devel\.github\.io/notified}")" ] || fail "notified annotation missing"
 ok "webhook received BackupCompleted, RestoreCompleted and RestoreFailed ($(hooks | grep -c '"event"') messages)"
+
+echo "==> metrics"
+k port-forward -n "$PLANB_NS" svc/planb-metrics 18080:8080 >/dev/null 2>&1 &
+MPF_PID=$!
+wait_for "metrics port-forward" 30 'curl -sf -o /dev/null http://127.0.0.1:18080/metrics'
+metrics=$(curl -sf http://127.0.0.1:18080/metrics)
+kill "$MPF_PID" 2>/dev/null || true
+grep -q "^planb_backups{namespace=\"$NS\",phase=\"Completed\"}" <<<"$metrics" || fail "planb_backups missing for $NS"
+grep -q "^planb_backup_last_success_timestamp_seconds{namespace=\"$NS\",schedule=\"every-minute\"}" <<<"$metrics" ||
+  fail "last success metric missing for schedule every-minute"
+grep -q "^planb_schedule_paused{name=\"every-minute\",namespace=\"$NS\"} 1" <<<"$metrics" || fail "paused schedule metric"
+grep -q "^planb_metrics_scrape_error 0" <<<"$metrics" || fail "metrics scrape error"
+ok "manager exports planb_* metrics"
 
 echo "==> UI API"
 if user=$(k get secret -n "$PLANB_NS" planb-ui-auth -o jsonpath='{.data.username}' 2>/dev/null | base64 -d) && [ -n "$user" ]; then
