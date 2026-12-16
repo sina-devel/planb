@@ -57,10 +57,59 @@ ui:
   readOnly: false
   # Basic auth. Either set username/password, or point existingSecret at a Secret
   # with keys "username" and "password". Strongly recommended when exposed via ingress.
+  # Ignored when OIDC is enabled.
   auth:
     username: ""
     password: ""
     existingSecret: ""
+    # Role of the basic auth user in all namespaces: viewer, operator, admin or one of ui.rbac.roles.
+    role: admin
+  # Sign in with an OpenID Connect provider (Keycloak, Dex, Google, Entra ID, ...) instead of basic auth.
+  # Register a confidential client with the redirect URL below. What users may do is set by ui.rbac.
+  oidc:
+    enabled: false
+    issuerURL: ""
+    clientID: ""
+    clientSecret: ""
+    # Secret with keys "clientSecret" and "sessionKey". Without it the chart creates one, with a random
+    # session key that is kept across upgrades.
+    existingSecret: ""
+    # External UI URL + /auth/callback. Default: https://<ingress.host>/auth/callback.
+    redirectURL: ""
+    # Requested besides "openid". Add the scope your provider needs for the groups claim, if any.
+    scopes: [profile, email]
+    # Claim that names the user in role bindings (falls back to "sub").
+    usernameClaim: email
+    groupsClaim: groups
+    sessionTTL: 12h
+  # Roles and the users and groups they are granted to. Built-in roles: viewer (view everything and
+  # read logs), operator (also create backups and restores, run/pause schedules, test notifiers) and admin
+  # (everything). Signed-in users without a role are denied.
+  rbac:
+    # Role for every signed-in user, in all namespaces ("" = none).
+    defaultRole: ""
+    # Custom roles. A rule allows verbs on resources ("*" = all):
+    #   backups, restores, storagelocations: view, create, delete
+    #   schedules: view, create, delete, run (run now), pause (pause and resume)
+    #   notifiers: view, create, delete, test
+    #   logs: view          (backup and restore Job logs)
+    #   secrets: create     (credentials entered in a form; the UI never reads Secrets)
+    roles: []
+    # - name: db-restorer
+    #   description: Restore databases, nothing else
+    #   rules:
+    #     - resources: [backups, restores, logs]
+    #       verbs: [view]
+    #     - resources: [restores]
+    #       verbs: [create, delete]
+    roleBindings: []
+    # - role: admin
+    #   groups: [platform-admins]
+    # - role: operator
+    #   groups: [db-team]
+    #   namespaces: [db, "db-*"]   # empty = all namespaces
+    # - role: viewer
+    #   users: [auditor@example.com]
   service:
     type: ClusterIP
     port: 80

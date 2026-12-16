@@ -192,7 +192,59 @@ Settings:
 
 - `ui.readOnly`: hides mutations; the UI's RBAC becomes read-only too
 - `ui.namespace`: limits the UI to one namespace
-- `ui.auth.*`: basic auth. **Set it before exposing the UI through `ui.ingress`.**
+- `ui.auth.*`: basic auth; the user gets `ui.auth.role` (default `admin`). **Set authentication before exposing
+  the UI through `ui.ingress`.**
+- `ui.oidc.*`: sign in with an OpenID Connect provider (Keycloak, Dex, ...) instead of basic auth
+- `ui.rbac`: custom roles, and the mapping of users and groups to roles, optionally per namespace
+
+### Roles
+
+A role is a set of permissions, each a verb on a resource. Built-in roles:
+
+| Role | May |
+|---|---|
+| `viewer` | see resources and Job logs |
+| `operator` | also create backups and restores, run/pause schedules, test notifiers, delete restore records |
+| `admin` | everything, including deleting backups (and their data) and managing schedules, storage locations and notifiers |
+
+Custom roles combine these permissions (`*` = all):
+
+| Resource | Verbs |
+|---|---|
+| `backups`, `restores`, `storagelocations` | `view`, `create`, `delete` |
+| `schedules` | `view`, `create`, `delete`, `run`, `pause` |
+| `notifiers` | `view`, `create`, `delete`, `test` |
+| `logs` | `view` |
+| `secrets` | `create` (credentials typed into a form) |
+
+```yaml
+ui:
+  oidc:
+    enabled: true
+    issuerURL: https://keycloak.example.com/realms/main
+    clientID: planb
+    clientSecret: ...
+  rbac:
+    defaultRole: ""            # signed-in users without a binding are denied
+    roles:
+      - name: db-restorer
+        rules:
+          - resources: [backups, restores, logs]
+            verbs: [view]
+          - resources: [restores]
+            verbs: [create, delete]
+    roleBindings:
+      - role: admin
+        groups: [platform-admins]
+      - role: db-restorer
+        groups: [db-team]
+        namespaces: [db, "db-*"]
+      - role: viewer
+        users: [auditor@example.com]
+```
+
+The UI server checks permissions on every API call; it still uses its own ServiceAccount, so cluster RBAC is
+unchanged.
 
 The UI is a single embedded HTML file (`internal/ui/static/index.html`) with no build step. Its JSON API is under
 `/api/*`.
@@ -259,6 +311,7 @@ internal/agent/      data movers run inside Jobs (pg_dump/pg_restore, bucket cop
 internal/storage/    S3 client (minio-go)
 internal/task/       operator <-> agent contract
 internal/ui/         UI server + embedded page
+internal/auth/       UI sign-in providers (none, basic, OIDC), sessions, roles
 internal/metrics/    Prometheus collector
 charts/planb/        Helm chart (CRDs in crds/)
 ```

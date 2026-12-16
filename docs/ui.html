@@ -63,9 +63,10 @@
     host: planb.example.com
     tls: [{ secretName: planb-tls, hosts: [planb.example.com] }]</pre>
 <div class="callout warn"><strong>Set authentication before exposing it</strong>
-  <p>The UI can create restores and delete backups. Use <code>ui.auth</code>, or <code>ui.auth.existingSecret</code>
-    pointing at a Secret with <code>username</code> and <code>password</code> keys, or put it behind your own
-    authenticating proxy. For a view-only dashboard, set <code>ui.readOnly: true</code>.</p></div>
+  <p>The UI can create restores and delete backups. Use <a href="#oidc">OIDC sign-in</a> with
+    <a href="#roles">roles</a>, or <code>ui.auth</code>, or <code>ui.auth.existingSecret</code> pointing at a Secret
+    with <code>username</code> and <code>password</code> keys, or put it behind your own authenticating proxy. For a
+    view-only dashboard, set <code>ui.readOnly: true</code>.</p></div>
 
 <h2 id="features">What it does<a class="anchor" href="#features" aria-label="Link to this section">#</a></h2>
 <ul>
@@ -79,6 +80,149 @@
     message.</li>
 </ul>
 
+<h2 id="oidc">Sign in with OIDC<a class="anchor" href="#oidc" aria-label="Link to this section">#</a></h2>
+<p>The UI can sign users in with any OpenID Connect provider: Keycloak, Dex, Google, Entra ID and others. What
+  each user may do is set by <a href="#roles">roles</a>.</p>
+<pre>ui:
+  oidc:
+    enabled: true
+    issuerURL: https://sso.example.com/realms/main
+    clientID: planb
+    clientSecret: the-client-secret     # or existingSecret
+    scopes: [profile, email]            # besides openid; add "groups" if your provider needs it
+  rbac:
+    roleBindings:
+      - role: admin
+        groups: [platform-admins]
+  ingress:
+    enabled: true
+    host: planb.example.com</pre>
+<p>Register a confidential client with the redirect URL <code>https://planb.example.com/auth/callback</code>
+  (<code>ui.oidc.redirectURL</code>, by default built from <code>ui.ingress.host</code>). Also allow
+  <code>https://planb.example.com/</code> as a post-logout redirect URL.</p>
+<ul>
+  <li>It uses the authorization code flow with PKCE, nonce and state. The provider is discovered from the issuer on
+    first use, so the UI starts even if the provider is down.</li>
+  <li>The session is an HMAC-signed, HttpOnly, SameSite=Lax cookie, Secure when the redirect URL is https. It lasts
+    <code>sessionTTL</code>.</li>
+  <li><strong>Sign out</strong> (<code>/auth/logout</code>) clears the cookie. If the provider advertises an
+    <code>end_session_endpoint</code>, the UI then redirects there with <code>client_id</code> and
+    <code>post_logout_redirect_uri</code> set to <code>https://&lt;ui host&gt;/</code>.</li>
+  <li>The username comes from <code>usernameClaim</code> (<code>email</code> by default), or <code>sub</code> if it is
+    missing. With <code>email</code>, an ID token with <code>email_verified: false</code> is refused.</li>
+  <li>Groups come from <code>groupsClaim</code>. If the ID token doesn't have it, the UI asks the userinfo endpoint.
+    If a user has more groups than fit in a cookie, only the groups used in role bindings are kept.</li>
+  <li>When OIDC is on, basic auth is ignored.</li>
+</ul>
+<p>The client secret and the session key live in the Secret <code>planb-ui-oidc</code>, which the chart creates
+  with a random session key that is kept across upgrades. To manage it yourself, set
+  <code>ui.oidc.existingSecret</code> to a Secret with <code>clientSecret</code> and <code>sessionKey</code> keys.</p>
+
+<h3 id="keycloak">Keycloak example<a class="anchor" href="#keycloak" aria-label="Link to this section">#</a></h3>
+<ol>
+  <li>Create a client <code>planb</code> with client authentication on (confidential) and the standard flow
+    enabled.</li>
+  <li>Set the valid redirect URI to <code>https://planb.example.com/auth/callback</code> and the valid post-logout
+    redirect URI to <code>https://planb.example.com/</code>.</li>
+  <li>Add a client scope <code>groups</code> with a <em>Group Membership</em> mapper: token claim name
+    <code>groups</code>, <em>Full group path</em> off. Assign it to the client as a default scope.</li>
+  <li>Copy the client secret from the Credentials tab into <code>ui.oidc.clientSecret</code>, and set
+    <code>issuerURL</code> to <code>https://&lt;keycloak&gt;/realms/&lt;realm&gt;</code>.</li>
+</ol>
+<p>Dex works the same way: add a static client with the redirect URI, and request the <code>groups</code> scope
+  with <code>scopes: [profile, email, groups]</code>.</p>
+
+<h3 id="oidc-flags">Flags<a class="anchor" href="#oidc-flags" aria-label="Link to this section">#</a></h3>
+<p>The chart sets these. They matter only if you run <code>planb ui</code> yourself.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Flag</th><th>Environment</th><th>Default</th></tr></thead>
+  <tbody>
+    <tr><td><code>--oidc-issuer-url</code></td><td><code>PLANB_UI_OIDC_ISSUER_URL</code></td><td class="wrap-ok">Enables OIDC</td></tr>
+    <tr><td><code>--oidc-client-id</code></td><td><code>PLANB_UI_OIDC_CLIENT_ID</code></td><td></td></tr>
+    <tr><td></td><td><code>PLANB_UI_OIDC_CLIENT_SECRET</code></td><td class="wrap-ok">Environment only</td></tr>
+    <tr><td><code>--oidc-redirect-url</code></td><td><code>PLANB_UI_OIDC_REDIRECT_URL</code></td><td class="wrap-ok">External UI URL + <code>/auth/callback</code></td></tr>
+    <tr><td><code>--oidc-scopes</code></td><td><code>PLANB_UI_OIDC_SCOPES</code></td><td class="wrap-ok"><code>profile,email</code> (comma-separated)</td></tr>
+    <tr><td><code>--oidc-username-claim</code></td><td><code>PLANB_UI_OIDC_USERNAME_CLAIM</code></td><td><code>email</code></td></tr>
+    <tr><td><code>--oidc-groups-claim</code></td><td><code>PLANB_UI_OIDC_GROUPS_CLAIM</code></td><td><code>groups</code></td></tr>
+    <tr><td><code>--oidc-session-ttl</code></td><td><code>PLANB_UI_OIDC_SESSION_TTL</code></td><td><code>12h</code></td></tr>
+    <tr><td></td><td><code>PLANB_UI_SESSION_KEY</code></td><td class="wrap-ok">Environment only. All replicas need the same key. If unset, a random key is used and sessions end on restart.</td></tr>
+    <tr><td><code>--rbac-config</code></td><td><code>PLANB_UI_RBAC_CONFIG</code></td><td class="wrap-ok">Role bindings file</td></tr>
+    <tr><td><code>--basic-auth-role</code></td><td><code>PLANB_UI_BASIC_AUTH_ROLE</code></td><td><code>admin</code></td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="roles">Roles and access<a class="anchor" href="#roles" aria-label="Link to this section">#</a></h2>
+<p>A role is a set of permissions, each a verb on a resource. Three roles are built in:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Role</th><th>May</th></tr></thead>
+  <tbody>
+    <tr><td><code>viewer</code></td><td class="wrap-ok">See all resources and read job logs.</td></tr>
+    <tr><td><code>operator</code></td><td class="wrap-ok">Also create backups (form or <strong>Run now</strong>), create restores, pause and resume schedules, test notifiers, delete restore records, and create credential Secrets from the forms.</td></tr>
+    <tr><td><code>admin</code></td><td class="wrap-ok">Everything, including deleting backups (which deletes their data) and creating and deleting schedules, storage locations and notifiers.</td></tr>
+  </tbody>
+</table></div>
+<p>The UI server checks the permission on every API call. It still uses its own ServiceAccount, so the cluster's
+  RBAC doesn't change. The page disables the buttons a user may not use, and lists only the resources they may view.
+  <code>ui.readOnly</code> removes every permission except <code>view</code>, and <code>ui.namespace</code> still
+  restricts everything to one namespace.</p>
+
+<h3 id="custom-roles">Custom roles<a class="anchor" href="#custom-roles" aria-label="Link to this section">#</a></h3>
+<p>Define your own roles in <code>ui.rbac.roles</code>. A rule allows <code>verbs</code> on
+  <code>resources</code>; <code>*</code> means all of them.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Resource</th><th>Verbs</th></tr></thead>
+  <tbody>
+    <tr><td><code>backups</code></td><td class="wrap-ok"><code>view</code>, <code>create</code>, <code>delete</code> (deletes the data too)</td></tr>
+    <tr><td><code>restores</code></td><td class="wrap-ok"><code>view</code>, <code>create</code>, <code>delete</code> (the record only)</td></tr>
+    <tr><td><code>schedules</code></td><td class="wrap-ok"><code>view</code>, <code>create</code>, <code>delete</code>, <code>run</code> (<strong>Run now</strong>), <code>pause</code> (pause and resume)</td></tr>
+    <tr><td><code>storagelocations</code></td><td class="wrap-ok"><code>view</code>, <code>create</code>, <code>delete</code></td></tr>
+    <tr><td><code>notifiers</code></td><td class="wrap-ok"><code>view</code>, <code>create</code>, <code>delete</code>, <code>test</code></td></tr>
+    <tr><td><code>logs</code></td><td class="wrap-ok"><code>view</code>: logs of backup and restore Jobs</td></tr>
+    <tr><td><code>secrets</code></td><td class="wrap-ok"><code>create</code>: credentials typed into a form ("New secret"). Needed in addition to the object's own permission. The UI never reads Secrets.</td></tr>
+  </tbody>
+</table></div>
+<pre>ui:
+  rbac:
+    roles:
+      - name: db-restorer
+        description: Restore databases, nothing else
+        rules:
+          - resources: [backups, restores, logs]
+            verbs: [view]
+          - resources: [restores]
+            verbs: [create, delete]
+      - name: auditor              # everything except job logs
+        rules:
+          - resources: [backups, restores, schedules, storagelocations, notifiers]
+            verbs: [view]</pre>
+<p>Permissions only add up: there is no "deny". To leave something out, list the resources you want instead of
+  <code>*</code>. Custom roles can't reuse the built-in names. A verb that doesn't apply to any of the rule's
+  resources (such as <code>backups</code> + <code>pause</code>) or an unknown resource stops the UI from starting.</p>
+
+<h3 id="role-bindings">Role bindings<a class="anchor" href="#role-bindings" aria-label="Link to this section">#</a></h3>
+<p>Users get roles, built-in or custom, from <code>ui.rbac.roleBindings</code>, whatever the sign-in method. With OIDC, users and groups come from the ID token:</p>
+<pre>ui:
+  rbac:
+    defaultRole: ""                  # role for every signed-in user in all namespaces; "" = none
+    roleBindings:
+      - role: admin
+        groups: [platform-admins]
+      - role: db-restorer
+        groups: [db-team]
+        namespaces: [db, "db-*"]     # "*" wildcards; empty = all namespaces
+      - role: viewer
+        users: [auditor@example.com] # matches the username claim (email by default)</pre>
+<ul>
+  <li>A user's permissions in a namespace are those of all matching bindings plus <code>defaultRole</code>.</li>
+  <li>With namespaced bindings, the "all namespaces" view only shows those namespaces' resources.</li>
+  <li>Users with no role see a <strong>No access</strong> banner with their username and groups. Use it to write the
+    bindings.</li>
+  <li>The chart renders <code>ui.rbac</code> to a ConfigMap mounted at <code>/etc/planb/rbac.yaml</code>. The UI Pods
+    restart when it changes. Unknown fields, roles, resources or verbs in the file stop the UI from starting.</li>
+</ul>
+<p>The basic auth user also gets <code>ui.auth.role</code> (<code>admin</code> by default, or any custom
+  role) in all namespaces. With no authentication at all, everyone is <code>admin</code>.</p>
+
 <h2 id="settings">Settings<a class="anchor" href="#settings" aria-label="Link to this section">#</a></h2>
 <div class="table-wrap"><table>
   <thead><tr><th>Chart value</th><th>Default</th><th>Effect</th></tr></thead>
@@ -88,18 +232,33 @@
     <tr><td><code>ui.namespace</code></td><td><code>""</code></td><td class="wrap-ok">Only show and change resources in this namespace.</td></tr>
     <tr><td><code>ui.auth.username</code>, <code>.password</code></td><td><code>""</code></td><td class="wrap-ok">HTTP basic auth, stored in the Secret <code>planb-ui-auth</code>.</td></tr>
     <tr><td><code>ui.auth.existingSecret</code></td><td><code>""</code></td><td class="wrap-ok">Use your own Secret with <code>username</code> and <code>password</code> keys.</td></tr>
+    <tr><td><code>ui.auth.role</code></td><td><code>admin</code></td><td class="wrap-ok">Role of the basic auth user in all namespaces: <code>viewer</code>, <code>operator</code>, <code>admin</code> or a custom role.</td></tr>
+    <tr><td><code>ui.oidc.enabled</code></td><td><code>false</code></td><td class="wrap-ok">Sign in with OIDC instead of basic auth.</td></tr>
+    <tr><td><code>ui.oidc.issuerURL</code>, <code>.clientID</code></td><td><code>""</code></td><td class="wrap-ok">Required with OIDC.</td></tr>
+    <tr><td><code>ui.oidc.clientSecret</code></td><td><code>""</code></td><td class="wrap-ok">Stored in the Secret <code>planb-ui-oidc</code>, with a random session key kept across upgrades.</td></tr>
+    <tr><td><code>ui.oidc.existingSecret</code></td><td><code>""</code></td><td class="wrap-ok">Use your own Secret with <code>clientSecret</code> and <code>sessionKey</code> keys.</td></tr>
+    <tr><td><code>ui.oidc.redirectURL</code></td><td><code>https://&lt;ui.ingress.host&gt;/auth/callback</code></td><td class="wrap-ok">Must match the client's redirect URI.</td></tr>
+    <tr><td><code>ui.oidc.scopes</code></td><td><code>[profile, email]</code></td><td class="wrap-ok">Requested besides <code>openid</code>.</td></tr>
+    <tr><td><code>ui.oidc.usernameClaim</code></td><td><code>email</code></td><td class="wrap-ok">Names the user in role bindings. Falls back to <code>sub</code>.</td></tr>
+    <tr><td><code>ui.oidc.groupsClaim</code></td><td><code>groups</code></td><td class="wrap-ok">Lists the user's groups.</td></tr>
+    <tr><td><code>ui.oidc.sessionTTL</code></td><td><code>12h</code></td><td class="wrap-ok">How long a sign-in lasts.</td></tr>
+    <tr><td><code>ui.rbac.defaultRole</code></td><td><code>""</code></td><td class="wrap-ok">Role of every signed-in user in all namespaces. Empty means none.</td></tr>
+    <tr><td><code>ui.rbac.roles</code></td><td><code>[]</code></td><td class="wrap-ok">Custom roles. See <a href="#custom-roles">Custom roles</a>.</td></tr>
+    <tr><td><code>ui.rbac.roleBindings</code></td><td><code>[]</code></td><td class="wrap-ok">Map users and groups to roles. See <a href="#roles">Roles and access</a>.</td></tr>
     <tr><td><code>ui.ingress.*</code></td><td>disabled</td><td class="wrap-ok"><code>className</code>, <code>annotations</code>, <code>host</code>, <code>tls</code>.</td></tr>
   </tbody>
 </table></div>
 
 <h2 id="api">JSON API<a class="anchor" href="#api" aria-label="Link to this section">#</a></h2>
 <p>The UI is one embedded HTML file with no build step, talking to a small JSON API that you can script against.
-  The API uses the same basic auth.</p>
+  The API uses the same authentication: basic auth, or the session cookie with OIDC. Under OIDC, a call without a
+  valid session returns <code>401</code> with <code>{"error", "login"}</code>, where <code>login</code> is the sign-in URL. An action the user has no permission for returns
+  <code>403</code> with <code>{"error": "..."}</code>.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Method and path</th><th>Does</th></tr></thead>
   <tbody>
-    <tr><td><code>GET /api/overview</code></td><td class="wrap-ok">All resources the UI can see</td></tr>
-    <tr><td><code>GET /api/config</code></td><td class="wrap-ok">Read-only mode and namespace restriction</td></tr>
+    <tr><td><code>GET /api/overview</code></td><td class="wrap-ok">All resources the user can see</td></tr>
+    <tr><td><code>GET /api/config</code></td><td class="wrap-ok">Read-only mode, namespace restriction, <code>auth</code> (<code>"none"</code>, <code>"basic"</code> or <code>"oidc"</code>), <code>logoutURL</code> (empty when the sign-in method has none), <code>user</code> <code>{name, groups, roles}</code> and <code>access</code> <code>[{role, namespaces, permissions}]</code>, where <code>permissions</code> are <code>"resource:verb"</code> strings</td></tr>
     <tr><td><code>GET /api/logs/{ns}/{job}</code></td><td class="wrap-ok">Logs of a backup or restore Job</td></tr>
     <tr><td><code>POST /api/backups</code></td><td class="wrap-ok"><code>{namespace, name?, spec}</code>, or <code>{namespace, schedule}</code> for "run now"</td></tr>
     <tr><td><code>POST /api/restores</code></td><td class="wrap-ok"><code>{namespace, name?, spec}</code></td></tr>
@@ -107,6 +266,9 @@
     <tr><td><code>POST /api/schedules/{ns}/{name}/{pause|resume}</code></td><td class="wrap-ok">Pause or resume</td></tr>
     <tr><td><code>POST /api/notifiers/{ns}/{name}/test</code></td><td class="wrap-ok">Send a test message</td></tr>
     <tr><td><code>DELETE /api/{kind}/{ns}/{name}</code></td><td class="wrap-ok">Delete a backup, restore, schedule, storage location or notifier</td></tr>
+    <tr><td><code>GET /auth/login</code></td><td class="wrap-ok">Start an OIDC sign-in</td></tr>
+    <tr><td><code>GET /auth/callback</code></td><td class="wrap-ok">Where the provider sends the user back</td></tr>
+    <tr><td><code>GET /auth/logout</code></td><td class="wrap-ok">Clear the session and sign out at the provider</td></tr>
   </tbody>
 </table></div>
 <pre>curl -u admin:$PASS -H 'Content-Type: application/json' -X POST http://localhost:8090/api/restores \

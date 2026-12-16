@@ -118,6 +118,25 @@
 <h3 id="notify">Notifier is Failed<a class="anchor" href="#notify" aria-label="Link to this section">#</a></h3>
 <p><code>kubectl describe notifier NAME</code> shows the HTTP or SMTP error. Telegram often needs a proxy; see
   <a href="notifications.html#proxy">Proxies</a>. Send a test after fixing it.</p>
+<h3 id="oidc">UI sign-in fails, or shows "No access"<a class="anchor" href="#oidc" aria-label="Link to this section">#</a></h3>
+<ul>
+  <li><strong>No access</strong> banner: the user has no role. The banner shows the username and groups the UI saw;
+    add a matching entry to <code>ui.rbac.roleBindings</code>, see <a href="ui.html#roles">Roles and access</a>. No
+    groups usually means the provider doesn't send the <code>groups</code> claim: add a groups mapper or scope.</li>
+  <li><code>state mismatch</code> or <code>no sign-in in progress</code>: the browser didn't send back the cookie set
+    at <code>/auth/login</code>. Open the UI on the same host as the redirect URL, and allow cookies.</li>
+  <li><code>sign-in expired, try again</code> every time, or being sent back to sign-in after signing in: with more
+    than one UI replica, all need the same <code>sessionKey</code> (the chart's Secret takes care of this; set
+    <code>PLANB_UI_SESSION_KEY</code> when running the binary yourself).</li>
+  <li><code>the identity provider is not reachable</code>: the UI Pod can't reach <code>ui.oidc.issuerURL</code>. It
+    needs the issuer's discovery document and keys.</li>
+  <li>The provider says the redirect URI is invalid: register exactly <code>ui.oidc.redirectURL</code>, by default
+    <code>https://&lt;ui.ingress.host&gt;/auth/callback</code>.</li>
+  <li><code>email ... is not verified</code>: the account's email isn't verified at the provider. Verify it, or use
+    another <code>usernameClaim</code>.</li>
+  <li>Signed out, but signed straight back in: the provider has no <code>end_session_endpoint</code>, or
+    <code>https://&lt;ui host&gt;/</code> isn't an allowed post-logout redirect.</li>
+</ul>
 <nav class="pager" aria-label="Previous and next page">
 <a href="upgrading.html"><small>Previous</small>Upgrading</a>
 <a class="next" href="reference.html"><small>Next</small>API reference</a>

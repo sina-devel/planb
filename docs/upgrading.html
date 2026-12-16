@@ -56,7 +56,7 @@ kubectl apply --server-side -f charts/planb/crds
 helm upgrade planb charts/planb -n planb-system --reset-then-reuse-values</pre>
 <div class="callout warn"><strong>Use <code>--reset-then-reuse-values</code>, not <code>--reuse-values</code></strong>
   <p><code>--reuse-values</code> keeps the old release's values without the new chart's defaults, so settings added
-    in a newer chart (such as <code>manager.metrics</code>) are missing and the upgrade fails.
+    in a newer chart (such as <code>ui.oidc</code> or <code>manager.metrics</code>) are missing and the upgrade fails.
     <code>--reset-then-reuse-values</code> (Helm 3.14+) keeps your values and takes new defaults from the chart. With
     an older Helm, pass your values file with <code>-f</code> instead.</p></div>
 <p>Running backups and restores aren't interrupted: they run in their own Jobs, and the new operator picks up their

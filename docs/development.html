@@ -65,10 +65,33 @@ internal/retry/       exponential backoff with jitter
 internal/notify/      Telegram, Slack, webhook and email senders
 internal/task/        the operator ↔ agent contract (PLANB_TASK JSON, termination message)
 internal/ui/          UI server and its single embedded HTML page
+internal/auth/        UI sign-in providers (none, basic, OIDC), sessions, roles and permissions
 internal/metrics/     Prometheus collector for planb_* metrics
 charts/planb/         Helm chart
 docs/                 this website (static HTML, deployed by .github/workflows/pages.yaml)
 hack/                 demo manifests and end-to-end tests</pre>
+
+<h2 id="auth-providers">Add a sign-in method<a class="anchor" href="#auth-providers" aria-label="Link to this section">#</a></h2>
+<p>The UI server only talks to the <code>auth.Provider</code> interface in <code>internal/auth</code>. A provider turns a
+  request into an <code>auth.Identity</code> (name, groups, and roles it grants itself); <code>auth.Policy</code> then
+  maps that identity to permissions the same way for every provider, so roles and role bindings work unchanged.</p>
+<pre>type Provider interface {
+    Name() string                                     // shown in /api/config, e.g. "ldap"
+    Authenticate(r *http.Request) *auth.Identity      // nil = not signed in
+    Challenge(w http.ResponseWriter, r *http.Request) // answer a request that is not signed in
+}
+// Optional:
+type Router interface { Routes(mux *http.ServeMux) }     // its own endpoints, under /auth/
+type LogoutProvider interface { LogoutURL() string }     // the page's "Sign out" link</pre>
+<ul>
+  <li>A provider with a login page (LDAP form, GitHub, ...) keeps users signed in with <code>auth.Sessions</code>
+    (<code>Save</code> after sign-in, <code>Load</code> in <code>Authenticate</code>) and answers with
+    <code>auth.LoginChallenge</code>, which redirects pages and gives API calls a 401 with the login URL that the page
+    follows.</li>
+  <li>A provider that checks every request (basic auth, an auth proxy's headers, API tokens) needs neither.</li>
+  <li>Choose it in <code>uiAuthProvider</code> in <code>cmd/planb/main.go</code>, and add its settings to the chart.</li>
+  <li><code>internal/auth/basic.go</code> is the smallest example; <code>oidc.go</code> uses everything above.</li>
+</ul>
 
 <h2 id="run">Run locally<a class="anchor" href="#run" aria-label="Link to this section">#</a></h2>
 <pre>make install           # CRDs into the current kubeconfig context

@@ -3,7 +3,6 @@ package ui
 
 import (
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	planbv1 "github.com/sina-devel/planb/api/v1alpha1"
+	"github.com/sina-devel/planb/internal/auth"
 	"github.com/sina-devel/planb/internal/controller"
 )
 
@@ -36,8 +37,9 @@ type Server struct {
 	// Namespace restricts the UI to one namespace ("" = all namespaces).
 	Namespace string
 	ReadOnly  bool
-	Username  string
-	Password  string
+	// Auth signs users in. Policy turns their identity into permissions (nil: only roles the provider grants).
+	Auth   auth.Provider
+	Policy *auth.Policy
 }
 
 // Handler returns the HTTP handler.
@@ -48,46 +50,97 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /api/config", s.config)
 	mux.HandleFunc("GET /api/overview", s.overview)
-	mux.HandleFunc("GET /api/logs/{ns}/{job}", s.logs)
-	mux.HandleFunc("POST /api/backups", s.mutating(s.createBackup))
-	mux.HandleFunc("DELETE /api/backups/{ns}/{name}", s.mutating(s.deleteBackup))
-	mux.HandleFunc("POST /api/restores", s.mutating(s.createRestore))
-	mux.HandleFunc("DELETE /api/restores/{ns}/{name}", s.mutating(s.deleteRestore))
-	mux.HandleFunc("POST /api/schedules", s.mutating(s.createSchedule))
-	mux.HandleFunc("DELETE /api/schedules/{ns}/{name}", s.mutating(s.deleteSchedule))
-	mux.HandleFunc("POST /api/schedules/{ns}/{name}/{action}", s.mutating(s.toggleSchedule))
-	mux.HandleFunc("POST /api/storagelocations", s.mutating(s.createStorageLocation))
-	mux.HandleFunc("DELETE /api/storagelocations/{ns}/{name}", s.mutating(s.deleteStorageLocation))
-	mux.HandleFunc("POST /api/notifiers", s.mutating(s.createNotifier))
-	mux.HandleFunc("DELETE /api/notifiers/{ns}/{name}", s.mutating(s.deleteNotifier))
-	mux.HandleFunc("POST /api/notifiers/{ns}/{name}/test", s.mutating(s.testNotifier))
+	mux.HandleFunc("GET /api/logs/{ns}/{job}", s.requires("logs:view", s.logs))
+	// Create requests carry their namespace in the body and are authorized after decoding (decodeCreate).
+	mux.HandleFunc("POST /api/backups", s.createBackup)
+	mux.HandleFunc("DELETE /api/backups/{ns}/{name}", s.requires("backups:delete", s.deleteBackup))
+	mux.HandleFunc("POST /api/restores", s.createRestore)
+	mux.HandleFunc("DELETE /api/restores/{ns}/{name}", s.requires("restores:delete", s.deleteRestore))
+	mux.HandleFunc("POST /api/schedules", s.createSchedule)
+	mux.HandleFunc("DELETE /api/schedules/{ns}/{name}", s.requires("schedules:delete", s.deleteSchedule))
+	mux.HandleFunc("POST /api/schedules/{ns}/{name}/{action}", s.requires("schedules:pause", s.toggleSchedule))
+	mux.HandleFunc("POST /api/storagelocations", s.createStorageLocation)
+	mux.HandleFunc("DELETE /api/storagelocations/{ns}/{name}", s.requires("storagelocations:delete", s.deleteStorageLocation))
+	mux.HandleFunc("POST /api/notifiers", s.createNotifier)
+	mux.HandleFunc("DELETE /api/notifiers/{ns}/{name}", s.requires("notifiers:delete", s.deleteNotifier))
+	mux.HandleFunc("POST /api/notifiers/{ns}/{name}/test", s.requires("notifiers:test", s.testNotifier))
+	if r, ok := s.Auth.(auth.Router); ok {
+		r.Routes(mux)
+	}
 	return s.auth(mux)
 }
 
-func (s *Server) auth(next http.Handler) http.Handler {
-	if s.Username == "" && s.Password == "" {
-		return next
+type userKey struct{}
+
+// user is the authenticated caller of a request.
+type user struct {
+	auth.Identity
+	Access auth.Access
+}
+
+func userFrom(r *http.Request) *user {
+	if u, ok := r.Context().Value(userKey{}).(*user); ok {
+		return u
 	}
+	return &user{}
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/auth/") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		u, p, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(s.Username)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(p), []byte(s.Password)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="planb"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		// Session cookies are SameSite=Lax; also refuse cross-site writes from browsers that say so.
+		if r.Method != http.MethodGet && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("cross-site request refused"))
 			return
 		}
-		next.ServeHTTP(w, r)
+		id := s.Auth.Authenticate(r)
+		if id == nil {
+			s.Auth.Challenge(w, r)
+			return
+		}
+		u := &user{Identity: *id, Access: s.Policy.Access(id)}
+		if s.ReadOnly {
+			u.Access = u.Access.ViewOnly()
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 	})
 }
 
-func (s *Server) mutating(h http.HandlerFunc) http.HandlerFunc {
+// authorize checks that the caller has permission need ("resource:verb") in namespace ns.
+func (s *Server) authorize(r *http.Request, ns, need string) error {
+	u := userFrom(r)
+	if u.Access.Allowed(ns, need) {
+		return nil
+	}
+	if s.ReadOnly && !strings.HasSuffix(need, ":view") {
+		return fmt.Errorf("the UI is in read-only mode")
+	}
+	where := "in all namespaces"
+	if ns != "" {
+		where = "in namespace " + ns
+	}
+	who := u.Name
+	if who == "" {
+		who = "you"
+	}
+	return fmt.Errorf("%s may not %s %s (permission %s is required %s)", who, verbOf(need), resourceOf(need), need, where)
+}
+
+func resourceOf(perm string) string { res, _, _ := strings.Cut(perm, ":"); return res }
+func verbOf(perm string) string     { _, verb, _ := strings.Cut(perm, ":"); return verb }
+
+// requires wraps a handler for a {ns} route with a permission check.
+func (s *Server) requires(need string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.ReadOnly {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("the UI is in read-only mode"))
+		ns, err := s.namespace(r.PathValue("ns"))
+		if err == nil {
+			err = s.authorize(r, ns, need)
+		}
+		if err != nil {
+			writeErr(w, http.StatusForbidden, err)
 			return
 		}
 		h(w, r)
@@ -115,8 +168,16 @@ func (s *Server) namespace(ns string) (string, error) {
 	return ns, nil
 }
 
-func (s *Server) config(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"readOnly": s.ReadOnly, "namespace": s.Namespace})
+func (s *Server) config(w http.ResponseWriter, r *http.Request) {
+	logout := ""
+	if lp, ok := s.Auth.(auth.LogoutProvider); ok {
+		logout = lp.LogoutURL()
+	}
+	u := userFrom(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"readOnly": s.ReadOnly, "namespace": s.Namespace, "auth": s.Auth.Name(), "logoutURL": logout,
+		"user": u.Identity, "access": u.Access,
+	})
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +204,13 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Only what the caller may view.
+	access := userFrom(r).Access
+	bsls.Items = filterVisible(bsls.Items, access, "storagelocations")
+	backups.Items = filterVisible(backups.Items, access, "backups")
+	schedules.Items = filterVisible(schedules.Items, access, "schedules")
+	restores.Items = filterVisible(restores.Items, access, "restores")
+	notifiers.Items = filterVisible(notifiers.Items, access, "notifiers")
 	sort.Slice(backups.Items, func(i, j int) bool {
 		return backups.Items[i].CreationTimestamp.After(backups.Items[j].CreationTimestamp.Time)
 	})
@@ -156,6 +224,19 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		"restores":         restores.Items,
 		"notifiers":        notifiers.Items,
 	})
+}
+
+func filterVisible[T any, P interface {
+	*T
+	client.Object
+}](items []T, access auth.Access, resource string) []T {
+	out := items[:0]
+	for i := range items {
+		if access.Allowed(P(&items[i]).GetNamespace(), resource+":view") {
+			out = append(out, items[i])
+		}
+	}
+	return out
 }
 
 // secretRequest is a credentials Secret created together with the object that references it.
@@ -174,8 +255,26 @@ type createMeta struct {
 
 func (m *createMeta) meta() *createMeta { return m }
 
-// decodeCreate decodes a create request, resolves its namespace and creates the requested Secrets.
-func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request, req interface{ meta() *createMeta }) (string, bool) {
+// createRequest is a create request and the permission it needs.
+type createRequest interface {
+	meta() *createMeta
+	permission() string
+}
+
+func (r *createBackupRequest) permission() string {
+	if r.Schedule != "" {
+		return "schedules:run"
+	}
+	return "backups:create"
+}
+func (*createRestoreRequest) permission() string         { return "restores:create" }
+func (*createScheduleRequest) permission() string        { return "schedules:create" }
+func (*createStorageLocationRequest) permission() string { return "storagelocations:create" }
+func (*createNotifierRequest) permission() string        { return "notifiers:create" }
+
+// decodeCreate decodes a create request, resolves its namespace, checks the caller's permissions there and
+// creates the requested Secrets.
+func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request, req createRequest) (string, bool) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return "", false
@@ -184,6 +283,14 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request, req interf
 	ns, err := s.namespace(m.Namespace)
 	if err != nil || ns == "" {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("a valid namespace is required"))
+		return "", false
+	}
+	err = s.authorize(r, ns, req.permission())
+	if err == nil && len(m.Secrets) > 0 {
+		err = s.authorize(r, ns, "secrets:create")
+	}
+	if err != nil {
+		writeErr(w, http.StatusForbidden, err)
 		return "", false
 	}
 	for _, sr := range m.Secrets {
@@ -460,7 +567,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	slog.Info("ui listening", "addr", addr, "readOnly", s.ReadOnly, "namespace", s.Namespace)
+	slog.Info("ui listening", "addr", addr, "readOnly", s.ReadOnly, "namespace", s.Namespace, "auth", s.Auth.Name())
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

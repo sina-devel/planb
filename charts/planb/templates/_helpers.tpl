@@ -21,3 +21,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "planb.uiAuthSecret" -}}
 {{- .Values.ui.auth.existingSecret | default (printf "%s-ui-auth" (include "planb.fullname" .)) -}}
 {{- end -}}
+
+{{- define "planb.uiOIDCSecret" -}}
+{{- .Values.ui.oidc.existingSecret | default (printf "%s-ui-oidc" (include "planb.fullname" .)) -}}
+{{- end -}}
+
+{{- define "planb.uiRedirectURL" -}}
+{{- .Values.ui.oidc.redirectURL | default (printf "https://%s/auth/callback" .Values.ui.ingress.host) -}}
+{{- end -}}

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 
 	planbv1 "github.com/sina-devel/planb/api/v1alpha1"
 	"github.com/sina-devel/planb/internal/agent"
+	"github.com/sina-devel/planb/internal/auth"
 	"github.com/sina-devel/planb/internal/controller"
 	"github.com/sina-devel/planb/internal/metrics"
 	"github.com/sina-devel/planb/internal/ui"
@@ -80,6 +82,16 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func splitList(s string) []string {
+	var out []string
+	for v := range strings.SplitSeq(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func runManager(args []string) error {
@@ -190,7 +202,34 @@ func runUI(args []string) error {
 	addr := fs.String("bind-address", envOr("PLANB_UI_ADDR", ":8090"), "listen address")
 	ns := fs.String("namespace", os.Getenv("PLANB_UI_NAMESPACE"), "restrict the UI to one namespace")
 	readOnly := fs.Bool("read-only", os.Getenv("PLANB_UI_READ_ONLY") == "true", "disable all mutating actions")
+	basicAuthRole := fs.String("basic-auth-role", envOr("PLANB_UI_BASIC_AUTH_ROLE", "admin"), "role of the basic auth user: viewer, operator, admin or a role from --rbac-config")
+	rbacConfig := fs.String("rbac-config", os.Getenv("PLANB_UI_RBAC_CONFIG"), "YAML file defining custom roles and mapping users and groups to roles")
+	issuer := fs.String("oidc-issuer-url", os.Getenv("PLANB_UI_OIDC_ISSUER_URL"), "OpenID Connect issuer; enables OIDC sign-in")
+	clientID := fs.String("oidc-client-id", os.Getenv("PLANB_UI_OIDC_CLIENT_ID"), "OIDC client ID")
+	redirectURL := fs.String("oidc-redirect-url", os.Getenv("PLANB_UI_OIDC_REDIRECT_URL"), "external UI URL + /auth/callback")
+	scopes := fs.String("oidc-scopes", envOr("PLANB_UI_OIDC_SCOPES", "profile,email"), "comma-separated scopes besides openid")
+	usernameClaim := fs.String("oidc-username-claim", envOr("PLANB_UI_OIDC_USERNAME_CLAIM", "email"), "claim that names the user in role bindings")
+	groupsClaim := fs.String("oidc-groups-claim", envOr("PLANB_UI_OIDC_GROUPS_CLAIM", "groups"), "claim that lists the user's groups")
+	defaultTTL, err := time.ParseDuration(envOr("PLANB_UI_OIDC_SESSION_TTL", "12h"))
+	if err != nil {
+		return fmt.Errorf("PLANB_UI_OIDC_SESSION_TTL: %w", err)
+	}
+	sessionTTL := fs.Duration("oidc-session-ttl", defaultTTL, "how long an OIDC sign-in lasts")
 	_ = fs.Parse(args)
+
+	var policy *auth.Policy
+	if *rbacConfig != "" {
+		if policy, err = auth.LoadPolicy(*rbacConfig); err != nil {
+			return err
+		}
+	}
+	provider, err := uiAuthProvider(policy, *basicAuthRole, oidcFlags{
+		issuer: *issuer, clientID: *clientID, redirectURL: *redirectURL, scopes: *scopes,
+		usernameClaim: *usernameClaim, groupsClaim: *groupsClaim, sessionTTL: *sessionTTL,
+	})
+	if err != nil {
+		return err
+	}
 
 	cfg := ctrl.GetConfigOrDie()
 	c, err := client.New(cfg, client.Options{Scheme: newScheme()})
@@ -206,10 +245,44 @@ func runUI(args []string) error {
 		Clientset: cs,
 		Namespace: *ns,
 		ReadOnly:  *readOnly,
-		Username:  os.Getenv("PLANB_UI_USERNAME"),
-		Password:  os.Getenv("PLANB_UI_PASSWORD"),
+		Auth:      provider,
+		Policy:    policy,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return srv.ListenAndServe(ctx, *addr)
+}
+
+type oidcFlags struct {
+	issuer, clientID, redirectURL, scopes, usernameClaim, groupsClaim string
+	sessionTTL                                                        time.Duration
+}
+
+// uiAuthProvider picks the UI's sign-in method: OIDC when an issuer is set, else basic auth when a username is set,
+// else none. Secrets are only read from the environment, to keep them out of process listings.
+func uiAuthProvider(policy *auth.Policy, basicAuthRole string, o oidcFlags) (auth.Provider, error) {
+	if _, ok := policy.Grant(basicAuthRole, nil); !ok {
+		return nil, fmt.Errorf("--basic-auth-role: unknown role %q", basicAuthRole)
+	}
+	username, password := os.Getenv("PLANB_UI_USERNAME"), os.Getenv("PLANB_UI_PASSWORD")
+	switch {
+	case o.issuer != "":
+		if username != "" {
+			slog.Warn("OIDC is enabled, so basic auth is ignored")
+		}
+		if policy == nil {
+			slog.Warn("OIDC is enabled without --rbac-config: signed-in users have no access")
+		}
+		sessions := auth.NewSessions([]byte(os.Getenv("PLANB_UI_SESSION_KEY")), o.sessionTTL, strings.HasPrefix(o.redirectURL, "https://"))
+		sessions.KeepGroup = policy.UsesGroup
+		return auth.NewOIDC(auth.OIDCConfig{
+			IssuerURL: o.issuer, ClientID: o.clientID, ClientSecret: os.Getenv("PLANB_UI_OIDC_CLIENT_SECRET"),
+			RedirectURL: o.redirectURL, Scopes: splitList(o.scopes),
+			UsernameClaim: o.usernameClaim, GroupsClaim: o.groupsClaim,
+		}, sessions)
+	case username != "" || password != "":
+		return &auth.Basic{Username: username, Password: password, Role: basicAuthRole}, nil
+	}
+	// No authentication: everyone who reaches the UI may do everything.
+	return &auth.Anonymous{Role: "admin"}, nil
 }

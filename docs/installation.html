@@ -112,7 +112,8 @@ helm upgrade --install planb charts/planb -n planb-system --create-namespace -f 
 </table></div>
 <p>The UI (<code>planb ui</code>) takes <code>--bind-address</code> (<code>PLANB_UI_ADDR</code>, default
   <code>:8090</code>), <code>--namespace</code> (<code>PLANB_UI_NAMESPACE</code>) and <code>--read-only</code>
-  (<code>PLANB_UI_READ_ONLY</code>). The agent reads <code>PLANB_PART_SIZE_MB</code> for the multipart chunk size.</p>
+  (<code>PLANB_UI_READ_ONLY</code>). Its OIDC and role flags are listed under
+  <a href="ui.html#oidc-flags">Web UI</a>. The agent reads <code>PLANB_PART_SIZE_MB</code> for the multipart chunk size.</p>
 
 <h2 id="single-namespace">Single-namespace install<a class="anchor" href="#single-namespace" aria-label="Link to this section">#</a></h2>
 <pre>helm upgrade --install planb charts/planb -n db --set manager.watchNamespace=db --set ui.namespace=db</pre>

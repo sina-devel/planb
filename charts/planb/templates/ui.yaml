@@ -59,6 +59,30 @@ stringData:
   username: {{ .Values.ui.auth.username | quote }}
   password: {{ required "ui.auth.password is required when ui.auth.username is set" .Values.ui.auth.password | quote }}
 {{- end }}
+{{- if and .Values.ui.oidc.enabled (not .Values.ui.oidc.existingSecret) }}
+{{- $secretName := include "planb.uiOIDCSecret" . }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  labels: {{- include "planb.labels" . | nindent 4 }}
+type: Opaque
+data:
+  clientSecret: {{ .Values.ui.oidc.clientSecret | b64enc | quote }}
+  # Random, and kept across upgrades so sessions survive.
+  sessionKey: {{ (and $existing (index $existing.data "sessionKey")) | default (randAlphaNum 48 | b64enc) | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-rbac
+  labels: {{- include "planb.labels" . | nindent 4 }}
+data:
+  rbac.yaml: |
+    {{- toYaml .Values.ui.rbac | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -78,6 +102,8 @@ spec:
         app.kubernetes.io/name: planb
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: ui
+      annotations:
+        checksum/rbac: {{ toYaml .Values.ui.rbac | sha256sum }}
     spec:
       serviceAccountName: {{ $name }}
       {{- with .Values.imagePullSecrets }}
@@ -96,12 +122,38 @@ spec:
             - name: PLANB_UI_NAMESPACE
               value: {{ . | quote }}
             {{- end }}
-            {{- if or .Values.ui.auth.username .Values.ui.auth.existingSecret }}
+            {{- if .Values.ui.oidc.enabled }}
+            - name: PLANB_UI_OIDC_ISSUER_URL
+              value: {{ required "ui.oidc.issuerURL is required" .Values.ui.oidc.issuerURL | quote }}
+            - name: PLANB_UI_OIDC_CLIENT_ID
+              value: {{ required "ui.oidc.clientID is required" .Values.ui.oidc.clientID | quote }}
+            - name: PLANB_UI_OIDC_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ include "planb.uiOIDCSecret" . }}, key: clientSecret } }
+            - name: PLANB_UI_SESSION_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "planb.uiOIDCSecret" . }}, key: sessionKey } }
+            - name: PLANB_UI_OIDC_REDIRECT_URL
+              value: {{ include "planb.uiRedirectURL" . | quote }}
+            - name: PLANB_UI_OIDC_SCOPES
+              value: {{ join "," .Values.ui.oidc.scopes | quote }}
+            - name: PLANB_UI_OIDC_USERNAME_CLAIM
+              value: {{ .Values.ui.oidc.usernameClaim | quote }}
+            - name: PLANB_UI_OIDC_GROUPS_CLAIM
+              value: {{ .Values.ui.oidc.groupsClaim | quote }}
+            - name: PLANB_UI_OIDC_SESSION_TTL
+              value: {{ .Values.ui.oidc.sessionTTL | quote }}
+            {{- else if or .Values.ui.auth.username .Values.ui.auth.existingSecret }}
             - name: PLANB_UI_USERNAME
               valueFrom: { secretKeyRef: { name: {{ include "planb.uiAuthSecret" . }}, key: username } }
             - name: PLANB_UI_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "planb.uiAuthSecret" . }}, key: password } }
+            - name: PLANB_UI_BASIC_AUTH_ROLE
+              value: {{ .Values.ui.auth.role | quote }}
             {{- end }}
+            # Custom roles, and the role bindings of OIDC users.
+            - name: PLANB_UI_RBAC_CONFIG
+              value: /etc/planb/rbac.yaml
+          volumeMounts:
+            - { name: rbac, mountPath: /etc/planb, readOnly: true }
           ports:
             - { name: http, containerPort: 8090 }
           livenessProbe:
@@ -110,6 +162,9 @@ spec:
             httpGet: { path: /healthz, port: http }
           resources: {{- toYaml .Values.ui.resources | nindent 12 }}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+      volumes:
+        - name: rbac
+          configMap: { name: {{ $name }}-rbac }
       {{- with .Values.ui.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
