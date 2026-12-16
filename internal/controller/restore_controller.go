@@ -151,7 +151,7 @@ func (r *RestoreReconciler) start(ctx context.Context, rs *planbv1.Restore) erro
 
 func (r *RestoreReconciler) track(ctx context.Context, rs *planbv1.Restore) error {
 	job := &batchv1.Job{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: rs.Namespace, Name: rs.Status.JobName}, job); err != nil {
+	if err := getJob(ctx, r.Client, r.APIReader, types.NamespacedName{Namespace: rs.Namespace, Name: rs.Status.JobName}, job); err != nil {
 		if apierrors.IsNotFound(err) {
 			return r.finish(ctx, rs, planbv1.RestorePhaseFailed, "JobNotFound", fmt.Sprintf("job %s disappeared", rs.Status.JobName))
 		}

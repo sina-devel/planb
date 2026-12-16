@@ -12,6 +12,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -221,6 +222,16 @@ func stateOf(job *batchv1.Job) (jobState, string) {
 }
 
 // jobResult reads the agent result from the most recent pod's termination message.
+// getJob reads a Job from the cache. A Job created moments ago may not be in the cache yet, so a miss is
+// confirmed with an uncached read before it is reported as NotFound.
+func getJob(ctx context.Context, cached, api client.Reader, key types.NamespacedName, job *batchv1.Job) error {
+	err := cached.Get(ctx, key, job)
+	if apierrors.IsNotFound(err) {
+		err = api.Get(ctx, key, job)
+	}
+	return err
+}
+
 func jobResult(ctx context.Context, r SecretReader, job *batchv1.Job) (*task.Result, error) {
 	sel, err := metav1.LabelSelectorAsSelector(job.Spec.Selector)
 	if err != nil {

@@ -177,7 +177,7 @@ func (r *BackupReconciler) start(ctx context.Context, b *planbv1.Backup) error {
 
 func (r *BackupReconciler) track(ctx context.Context, b *planbv1.Backup) error {
 	job := &batchv1.Job{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: b.Namespace, Name: b.Status.JobName}, job); err != nil {
+	if err := getJob(ctx, r.Client, r.APIReader, types.NamespacedName{Namespace: b.Namespace, Name: b.Status.JobName}, job); err != nil {
 		if apierrors.IsNotFound(err) {
 			return r.fail(ctx, b, "JobNotFound", fmt.Sprintf("job %s disappeared", b.Status.JobName))
 		}
